@@ -68,8 +68,14 @@ static int ipc_connect(void) {
     return -1;
   }
   if (connect(soc, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-    fprintf(stderr, "lnn: cannot reach lnnd at %s: %s\n", path,
-            strerror(errno));
+    /* ENOENT: lnnd never created the socket; ECONNREFUSED: it left the
+     * socket behind when it stopped. */
+    if (errno == ENOENT || errno == ECONNREFUSED)
+      fprintf(stderr, "lnn: lnnd is not running (nothing listening on %s)\n",
+              path);
+    else
+      fprintf(stderr, "lnn: cannot reach lnnd at %s: %s\n", path,
+              strerror(errno));
     close(soc);
     free(path);
     return -1;
