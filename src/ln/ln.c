@@ -21,23 +21,26 @@
 #include <sys/types.h>
 #include <getopt.h>
 
-#include "system.h"
-#include "backupfile.h"
-#include "fcntl-safer.h"
-#include "filenamecat.h"
-#include "file-set.h"
-#include "force-link.h"
-#include "hash.h"
-#include "hashcode-file.h"
-#include "priv-set.h"
-#include "relpath.h"
-#include "same.h"
-#include "unlinkdir.h"
-#include "yesno.h"
-#include "canonicalize.h"
+#include <system.h>
+#include <backupfile.h>
+#include <fcntl-safer.h>
+#include <filenamecat.h>
+#include <file-set.h>
+#include <force-link.h>
+#include <hash.h>
+#include <hashcode-file.h>
+#include <priv-set.h>
+#include <relpath.h>
+#include <same.h>
+#include <unlinkdir.h>
+#include <yesno.h>
+#include <canonicalize.h>
+
+#include <ipc/requests.h>
+#include <ln/remote.h>
 
 /* The official name of this program (e.g., no 'g' prefix).  */
-#define PROGRAM_NAME "ln"
+#define PROGRAM_NAME "lnn"
 
 #define AUTHORS \
   proper_name ("Mike Parker"), \
@@ -88,8 +91,19 @@ static Hash_table *dest_set;
 /* Initial size of the dest_set hash table.  */
 enum { DEST_INFO_INITIAL_CAPACITY = 61 };
 
+/* lnn's options that talk to lnnd; they have no short form.  */
+enum
+{
+  REQUESTS_OPTION = CHAR_MAX + 1,
+  ACCEPT_OPTION,
+  REJECT_OPTION
+};
+
 static struct option const long_options[] =
 {
+  {"requests", optional_argument, NULL, REQUESTS_OPTION},
+  {"accept", required_argument, NULL, ACCEPT_OPTION},
+  {"reject", required_argument, NULL, REJECT_OPTION},
   {"backup", optional_argument, NULL, 'b'},
   {"directory", no_argument, NULL, 'F'},
   {"no-dereference", no_argument, NULL, 'n'},
@@ -423,8 +437,12 @@ Usage: %s [OPTION]... [-T] TARGET LINK_NAME\n\
   or:  %s [OPTION]... TARGET\n\
   or:  %s [OPTION]... TARGET... DIRECTORY\n\
   or:  %s [OPTION]... -t DIRECTORY TARGET...\n\
+  or:  %s [-s] [-v] FILE IP[://PATH]\n\
+  or:  %s --requests[=SCOPE]\n\
+  or:  %s --accept=ID | --reject=ID\n\
 "),
-              program_name, program_name, program_name, program_name);
+              program_name, program_name, program_name, program_name,
+              program_name, program_name, program_name);
       fputs (_("\
 In the 1st form, create a link to TARGET with the name LINK_NAME.\n\
 In the 2nd form, create a link to TARGET in the current directory.\n\
@@ -498,13 +516,28 @@ interpreted in relation to its parent directory.\n\
 "));
       oputs (HELP_OPTION_DESCRIPTION);
       oputs (VERSION_OPTION_DESCRIPTION);
+      fputs (_("\
+\n\
+With IP[://PATH] as LINK_NAME, ask the peer at IP, through lnnd, to link\n\
+FILE of this machine at PATH on its own; without PATH the peer chooses\n\
+where when it accepts.  Only -s and -v apply to such a link.\n\
+"), stdout);
+      oputs (_("\
+      --requests[=SCOPE]\n\
+         list the pending requests: those peers sent (received, the\n\
+         default), those this machine sent (sent) or both (all)\n\
+"));
+      oputs (_("\
+      --accept=ID, --reject=ID\n\
+         accept or reject the request a peer sent, by the ID --requests\n\
+         shows\n\
+"));
       emit_backup_suffix_note ();
       printf (_("\
 \n\
 Using -s ignores -L and -P.  Otherwise, the last option specified controls\n\
 behavior when a TARGET is a symbolic link, defaulting to %s.\n\
 "), LINK_FOLLOWS_SYMLINKS ? "-L" : "-P");
-      emit_ancillary_info (PROGRAM_NAME);
     }
   exit (status);
 }
@@ -518,6 +551,9 @@ main (int argc, char **argv)
   char const *backup_suffix = NULL;
   char *version_control_string = NULL;
   char const *target_directory = NULL;
+  char const *requests_scope = NULL;
+  char const *resolve_op = NULL;
+  unsigned long resolve_id = 0;
   int destdir_fd;
   bool no_target_directory = false;
   int n_files;
@@ -538,6 +574,36 @@ main (int argc, char **argv)
     {
       switch (c)
         {
+        case REQUESTS_OPTION:
+          requests_scope = "received";
+          /* The README writes "--requests all": take a scope that follows
+             as its own word too, not only after '='.  --requests takes no
+             operand, so any such word can only be meant as the scope.  */
+          if (!optarg && optind < argc && argv[optind][0] != '-')
+            optarg = argv[optind++];
+          if (optarg)
+            {
+              if (!streq (optarg, "received") && !streq (optarg, "sent")
+                  && !streq (optarg, "all"))
+                error (EXIT_FAILURE, 0, _("invalid scope %s"),
+                       quoteaf (optarg));
+              requests_scope = optarg;
+            }
+          break;
+        case ACCEPT_OPTION:
+        case REJECT_OPTION:
+          {
+            char *end;
+            errno = 0;
+            resolve_id = strtoul (optarg, &end, 10);
+            if (!('0' <= *optarg && *optarg <= '9') || *end || errno
+                || resolve_id == 0
+                || UINT32_MAX < resolve_id)
+              error (EXIT_FAILURE, 0, _("invalid request ID %s"),
+                     quoteaf (optarg));
+            resolve_op = c == ACCEPT_OPTION ? "accept" : "reject";
+          }
+          break;
         case 'b':
           make_backups = true;
           if (optarg)
@@ -606,10 +672,43 @@ main (int argc, char **argv)
   n_files = argc - optind;
   file = argv + optind;
 
+  if (requests_scope || resolve_op)
+    {
+      if (requests_scope && resolve_op)
+        error (EXIT_FAILURE, 0,
+               _("--requests cannot be combined with --accept or --reject"));
+      if (0 < n_files)
+        {
+          error (0, 0, _("extra operand %s"), quoteaf (file[0]));
+          usage (EXIT_FAILURE);
+        }
+      return (requests_scope
+              ? requests_list (requests_scope)
+              : requests_resolve (resolve_op, resolve_id));
+    }
+
   if (n_files <= 0)
     {
       error (0, 0, _("missing file operand"));
       usage (EXIT_FAILURE);
+    }
+
+  for (int i = 0; i < n_files - 1; i++)
+    if (remote_is_peer (file[i]))
+      error (EXIT_FAILURE, 0,
+             _("%s names a peer: lnn links a file of this machine on a peer,"
+               " as in 'lnn -s FILE IP://PATH'"), quoteaf (file[i]));
+
+  if (2 <= n_files && remote_is_peer (file[n_files - 1]))
+    {
+      if (n_files != 2)
+        error (EXIT_FAILURE, 0, _("a link on a peer takes one FILE"));
+      if (target_directory || no_target_directory || relative
+          || make_backups || interactive || remove_existing_files
+          || hard_dir_link || !dereference_dest_dir_symlinks)
+        error (EXIT_FAILURE, 0,
+               _("only -s and -v apply to a link on a peer"));
+      return remote_send (symbolic_link, file[0], file[1], verbose);
     }
 
   if (relative && !symbolic_link)
