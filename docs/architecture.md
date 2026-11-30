@@ -22,7 +22,7 @@ Everything on the right of the socket — peer sessions, authentication, the wir
 
 The daemon's IPC contract is specified in [lnnd/docs/ipc.md](https://github.com/d3xxdev/lnnd/blob/main/docs/ipc.md). From the client's side, every command that needs the daemon is one short exchange:
 
-1. Connect to the daemon's Unix socket. lnnd loads `~/.lnn/lnnd.conf` over its environment, so `lnn` takes the path from `LNND_IPC_SOCKET` in that file, then from the variable of that name, then uses `/tmp/lnnd.sock`.
+1. Connect to the daemon's Unix socket, `/run/lnnd/lnnd.sock` by default. Only root and the `lnn` group may use it. A lnnd run as a user loads `~/.lnn/lnnd.conf` over its environment, so `lnn` first takes the path from `LNND_IPC_SOCKET` in that file, then from the variable of that name.
 2. Write **one** JSON request.
 3. **Half-close the write side** of the connection (`shutdown(fd, SHUT_WR)`). The daemon reads until EOF, so it will not process the request until it sees this.
 4. Read the JSON response until EOF.
