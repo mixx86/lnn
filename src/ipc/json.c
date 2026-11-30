@@ -1,5 +1,6 @@
 #include <ipc/json.h>
 
+#include <locale.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -246,16 +247,55 @@ fail:
   return NULL;
 }
 
+static const char *skip_digits(const char *s) {
+  while (*s >= '0' && *s <= '9')
+    s++;
+  return s;
+}
+
+/*
+ * strtod follows LC_NUMERIC, and lnn sets the user's locale: with a comma
+ * as decimal point, "0," would parse as one number and eat the separator.
+ * The span is taken from JSON's grammar and converted in the C locale.
+ */
 static bool parse_number(struct parser *ps, struct json_value *out) {
   const char *s = ps->p;
   if (*s == '-')
     s++;
-  if (*s < '0' || *s > '9')
+  const char *digits = s;
+  s = skip_digits(s);
+  if (s == digits)
     return false;
+  if (*s == '.') {
+    const char *frac = ++s;
+    s = skip_digits(s);
+    if (s == frac)
+      return false;
+  }
+  if (*s == 'e' || *s == 'E') {
+    s++;
+    if (*s == '+' || *s == '-')
+      s++;
+    const char *exp = s;
+    s = skip_digits(s);
+    if (s == exp)
+      return false;
+  }
+
+  locale_t c = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+  if (c == (locale_t)0)
+    return false;
+  locale_t prev = uselocale(c);
   char *end;
+  double value = strtod(ps->p, &end);
+  uselocale(prev);
+  freelocale(c);
+  if (end != s)
+    return false;
+
   out->type = JSON_NUMBER;
-  out->number = strtod(ps->p, &end);
-  ps->p = end;
+  out->number = value;
+  ps->p = s;
   return true;
 }
 
