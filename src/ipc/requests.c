@@ -127,7 +127,7 @@ int requests_list(const char *scope) {
 
   if (list->array.len > 0)
     printf("%-6s %-9s %-36s %-8s %-16s %s\n", "ID", "DIRECTION", "PEER",
-           "KIND", "QUEUED", "SRC -> DST");
+           "KIND", "DATE", "SRC -> DST");
   for (size_t i = 0; i < list->array.len; i++) {
     const struct json_value *req = &list->array.items[i];
     time_t queued = (time_t)number(req, "enqueued_at");
