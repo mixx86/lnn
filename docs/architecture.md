@@ -22,36 +22,31 @@ Everything on the right of the socket — peer sessions, authentication, the wir
 
 The daemon's IPC contract is specified in [lnnd/docs/ipc.md](https://github.com/d3xxdev/lnnd/blob/main/docs/ipc.md). From the client's side, every command that needs the daemon is one short exchange:
 
-1. Connect to the daemon's Unix socket (the path configured as `LNND_IPC_SOCKET` in lnnd).
+1. Connect to the daemon's Unix socket. lnnd loads `~/.lnn/lnnd.conf` over its environment, so `lnn` takes the path from `LNND_IPC_SOCKET` in that file, then from the variable of that name, then uses `/tmp/lnnd.sock`.
 2. Write **one** JSON request.
 3. **Half-close the write side** of the connection (`shutdown(fd, SHUT_WR)`). The daemon reads until EOF, so it will not process the request until it sees this.
 4. Read the JSON response until EOF.
 
-Request:
+`src/ipc/ipc.c` does the exchange and `src/ipc/requests.c` builds each request and reports the answer. The commands map to the daemon's request ops as follows; the fields and response codes are those of lnnd's ipc.md:
 
-```json
-{ "op": "link", "type": "symreq", "src": "192.168.1.34://path/to/file", "dst": "./local_link" }
-```
+| Command | Request |
+|---------|---------|
+| `lnn [-s] FILE IP[://PATH]` | `send`, `kind` `symlink` with `-s` and `hardlink` without; `src` is FILE made absolute, `dst` is `/PATH`, left out without PATH |
+| `lnn --requests[=SCOPE]` | `list` with `scope` `received` (the default), `sent` or `all` |
+| `lnn --accept=ID`, `--reject=ID` | `accept` or `reject` with `lcl_req_id` ID |
 
-| Field  | Meaning |
-|--------|---------|
-| `op`   | Operation. Currently `link`. |
-| `type` | `symreq` — ask a peer to create a symlink. `hard` is not implemented by the daemon yet. |
-| `src`  | `<ip>://<path>`. The IP must be valid; the path is cleaned and made absolute by the daemon. |
-| `dst`  | Destination path (optional). |
+On a code other than `0`, `lnn` prints the code's name and `err` and exits with status 1. Success on `send` means the peer stored the request, not that it accepted it.
 
-Response:
+## Code layout
 
-```json
-{ "ok": true }
-{ "ok": false, "err": "unsupported transport: quic" }
-```
+| Path | Contents |
+|------|----------|
+| `src/ln/ln.c` | coreutils' `ln`, with lnn's options and dispatch; `git log -p` on it shows the changes |
+| `src/ln/remote.c` | Peer operands and the `send` request |
+| `src/ipc/` | The socket exchange, the request ops and a small JSON writer and parser |
+| `lib/` | gnulib and coreutils sources, vendored unmodified ([lib/README.md](../lib/README.md)) |
 
-On `ok: false` the CLI should report `err` to the user and exit with a non-zero status. `ok: true` means the daemon handed the request to the peer, not that the peer has accepted it — acceptance happens later, on the peer's side.
-
-## Source format
-
-Remote paths are written `<ip>://<path>`, for example `192.168.1.34://var/log/app.log`. The IP part is validated by the daemon; a source without `://`, or with an invalid IP, is rejected.
+Headers live under `include/`, one directory per module, and are included as `<module/file.h>`.
 
 ## Link flags
 
