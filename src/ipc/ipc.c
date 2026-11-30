@@ -8,14 +8,16 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define DEFAULT_SOCKET "/tmp/lnnd.sock"
+/* lnnd's own default, where it listens when it runs as root. */
+#define DEFAULT_SOCKET "/run/lnnd/lnnd.sock"
 /* The daemon's own answers are small; this only bounds a broken one. */
 #define MAX_RESPONSE (16 << 20)
 
 /*
- * lnnd loads ~/.lnn/lnnd.conf over its environment, so the file is what
- * the daemon listens on; the variable only matters when the file does
- * not set it.
+ * A lnnd run by this user reads ~/.lnn/lnnd.conf over its environment, so
+ * the file is what it listens on; the variable only matters when the file
+ * does not set it. A lnnd run as root keeps its config in root's home,
+ * which lnn cannot read, and listens on the default.
  */
 static char *socket_path(void) {
   const char *home = getenv("HOME");
@@ -72,6 +74,11 @@ static int ipc_connect(void) {
      * socket behind when it stopped. */
     if (errno == ENOENT || errno == ECONNREFUSED)
       fprintf(stderr, "lnn: lnnd is not running (nothing listening on %s)\n",
+              path);
+    else if (errno == EACCES)
+      fprintf(stderr,
+              "lnn: permission denied on %s: lnnd only lets root and the "
+              "lnn group in\n",
               path);
     else
       fprintf(stderr, "lnn: cannot reach lnnd at %s: %s\n", path,
